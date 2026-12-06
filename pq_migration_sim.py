@@ -11,11 +11,11 @@ Changes vs v0.1 (audit log)
 * Witness is now serialized explicitly (item count + CompactSize length
   prefixes + leaf script with push opcodes + control block) instead of a
   hand-tuned "overhead" constant.
-* SHRINCS corrected to the published 324 B stateful signature (q = 1, +16 B per
-  additional signature from the same key) and, crucially, its *stateless
-  fallback* path is modelled. Restoring a wallet from a static seed backup
-  (the normal inheritance / disaster-recovery path) loses the signing state
-  and forces the fallback.
+* SHRINCS modelled across both published configurations: the initial Delving
+  #2158 design (324 B q=1 sig, 32 B pk) and the SHRINCS.md draft BIP (548 B
+  baseline stateful sig, 48 B pk, 5,777 B built-in stateless fallback when
+  restoring from a static seed backup without signing state), alongside the
+  standalone 4,036 B SPHINCS+ @ 2^40 variant from ePrint 2025/2203.
 * Unsourced "Hybrid Hash ~1.2 KB" replaced by the two endpoints Jeremy Rubin
   reported (Dec 2026) for Schnorr + modified-WOTS hybrid authorization
   (968 B / 1,480 B, excluding Merkle proof) -- Merkle proof added here.
@@ -58,7 +58,7 @@ assert BASE_NON_WITNESS_BYTES == 137
 SEGWIT_MARKER_FLAG = 2                 # counted at witness weight
 NON_WITNESS_INPUT_BYTES = 36 + 1 + 4   # 41 B per extra input
 
-P2MR_LEAF_DEPTH = 1                    # Merkle depth of the spent leaf (2 leaves)
+P2MR_LEAF_DEPTH = 1                    # 2-leaf tree (e.g. main + recovery leaf; single-leaf P2MR uses depth=0 -> 1 B control block)
 
 
 def compact_size(n: int) -> int:
@@ -193,8 +193,9 @@ def self_test():
     assert TAPROOT_2OF3_WITNESS == 271
     # SHRINCS Delving q=1: 1 + (3+324) + (1 + 1+32+1) + (1 + 33) = 397
     assert single_sig_witness(324, 32) == 397
-    # SHRINCS BIP draft q=1: 1 + (3+548) + (1 + 1+48+1) + (1 + 33) = 637
+    # SHRINCS BIP draft q=1: 1 + (3+548) + (1 + 1+48+1) + (1 + 33) = 637 (3.5x Taproot input vB)
     assert single_sig_witness(548, 48) == 637
+    assert round(tx_metrics(637)["input_vB"] / t["input_vB"], 1) == 3.5
     # ML-DSA-44: 1 + (3+2420) + (3 + 3+1312+1) + (1+33) = 3777
     assert single_sig_witness(2420, 1312) == 3777
     # SLH-DSA-128s full-block throughput ~0.8 TPS (Galaxy Research, Dec 2026)
@@ -291,8 +292,9 @@ def main():
                       f"{m['GB_per_year']} | {fmt_btc(d150)} |")
 
     cap_gb = MAX_BLOCK_WEIGHT / 1e6 * BLOCKS_PER_YEAR / 1000
+    cap_gib = (MAX_BLOCK_WEIGHT / (1024 ** 2)) * BLOCKS_PER_YEAR / 1024
     md.append(f"\nNote: at d = 1/4 raw block size can never exceed {MAX_BLOCK_WEIGHT/1e6:.0f} MB, "
-              f"i.e. <= {cap_gb:.0f} GB/yr regardless of scheme.")
+              f"i.e. ~{cap_gb:.0f} GB/yr decimal (~{cap_gib:.0f} GiB/yr) regardless of scheme.")
 
     text = "\n".join(md)
     print(text)
@@ -326,6 +328,7 @@ def plot(out):
     ax1.set_yticks(range(len(names)))
     ax1.set_yticklabels(names, fontsize=8)
     ax1.invert_yaxis()
+    ax1.set_xlim(0, max(vals) * 1.18)
     ax1.axvline(0.01, color="#059669", ls="--", lw=1.3, label="0.01 BTC")
     ax1.set_xlabel("Smallest UTXO with fee <= 10% (BTC), 150 sat/vB, d=1/4", fontsize=9)
     ax1.set_title("A. Single-sig post-migration 10% fee-dust", fontsize=10, fontweight="bold")
